@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "macros.html" import sev_badge %}
+{% block content %}
+<p class="small"><a href="/guidelines">ガイドライン管理</a> /</p>
+<h1>{{ g.name }}</h1>
+<p class="sub">{{ g.description }}</p>
+<div class="panel">
+  <dl class="kv">
+    <dt>表示中の版</dt><dd>{{ v.version }} {% if v.is_current %}<span class="tag">現行</span>{% endif %}</dd>
+    <dt>原本ハッシュ</dt><dd><code>{{ v.file_hash }}</code></dd>
+    <dt>登録日時</dt><dd>{{ v.created_at|dt }}</dd>
+    <dt>原本</dt><dd><code>{{ g.source_path }}</code></dd>
+    <dt>状態</dt><dd>{{ '有効' if g.is_active else '無効' }}
+      <form class="inline" method="post" action="/guidelines/{{ g.id }}/toggle"><button class="btn small secondary">{{ '無効にする' if g.is_active else '有効にする' }}</button></form></dd>
+  </dl>
+  {% if versions|length > 1 %}
+  <form method="get" style="margin-top:10px">
+    <label>版を切り替え</label>
+    <select name="version" onchange="this.form.submit()">
+      {% for x in versions %}<option value="{{ x.id }}" {{ 'selected' if x.id == v.id }}>{{ x.version }}（{{ x.created_at|dt }}）{{ ' 現行' if x.is_current }}</option>{% endfor %}
+    </select>
+  </form>
+  {% endif %}
+</div>
+{% if warnings %}<div class="alert warn">{% for w in warnings %}<div>{{ w }}</div>{% endfor %}</div>{% endif %}
+<h2>検査項目（{{ items|length }} 件）</h2>
+<p>
+  {% for key, label in [("", "すべて"), ("item", "個別"), ("cross", "章横断"), ("legal", "法令・規制")] %}
+  <a class="btn small {{ '' if scope == key else 'secondary' }}" href="?version={{ v.id }}&scope={{ key }}">{{ label }}</a>
+  {% endfor %}
+</p>
+<div class="table-wrap"><table>
+  <tr><th>ID</th><th>分類</th><th>区分</th><th>範囲</th><th>確認主体</th><th>重要度</th><th>要求事項・判定基準・適用条件</th></tr>
+  {% for i in items %}
+  <tr>
+    <td><code>{{ i.item_code }}</code></td><td class="small">{{ i.category }}</td><td>{{ i.requirement_type }}</td>
+    <td>{{ SCOPE_LABELS.get(i.scope, i.scope) }}</td>
+    <td><span class="tag {{ 'human' if i.review_owner == 'human_required' }}">{{ OWNER_LABELS.get(i.review_owner) }}</span></td>
+    <td>{{ sev_badge(i.severity) }}</td>
+    <td>
+      <div>{% if i.title != i.requirement %}<strong>{{ i.title }}</strong>：{% endif %}{{ i.requirement }}</div>
+      {% if i.criteria %}<div class="small muted" style="white-space:pre-wrap">判定基準: {{ i.criteria }}</div>{% endif %}
+      {% if i.applicability_condition %}<div class="small muted">適用条件: {{ i.applicability_condition }}</div>{% endif %}
+      {% set kws = i.keywords|fromjson %}{% if kws %}<div class="small muted">禁止表現例: {{ kws|join('、') }}</div>{% endif %}
+      {% set refs = i.reference_chapters|fromjson %}{% if refs %}<div class="small muted">主な参照箇所: {{ refs|join('／') }}</div>{% endif %}
+      <div class="small muted">出典: {{ i.source_reference }}</div>
+    </td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% endblock %}

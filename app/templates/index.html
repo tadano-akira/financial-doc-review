@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "macros.html" import status_badge %}
+{% block content %}
+<h1>ダッシュボード</h1>
+<p class="sub">金融商品の説明資料（Word）を、資料種別に応じたガイドラインと照合して一次レビューする。</p>
+{% if not openai_enabled %}
+<div class="alert warn">OPENAI_API_KEY が設定されていない。ガイドライン登録・Word解析は可能だが、検査は実行できない。</div>
+{% endif %}
+<div class="grid cols-4">
+  <div class="stat"><div class="n">{{ guidelines|length }}</div><div class="l">登録ガイドライン</div></div>
+  <div class="stat"><div class="n">{{ document_types|length }}</div><div class="l">資料種別</div></div>
+  <div class="stat"><div class="n">{{ documents|length }}</div><div class="l">最近の文書</div></div>
+  <div class="stat"><div class="n">{{ analyses|length }}</div><div class="l">最近の検査</div></div>
+</div>
+<p style="margin-top:18px"><a class="btn" href="/documents/upload">Wordをアップロードして検査する</a></p>
+
+<h2>最近の検査</h2>
+{% if analyses %}
+<div class="table-wrap"><table>
+  <tr><th>実行日時</th><th>文書</th><th>資料種別</th><th>状態</th><th class="num">検査項目</th><th class="num">要対応候補</th><th></th></tr>
+  {% for a in analyses %}
+  <tr>
+    <td>{{ a.created_at|dt }}</td><td>{{ a.filename }}</td><td>{{ a.document_type_name }}</td>
+    <td>{{ a.status }}</td><td class="num">{{ a.finding_count }}</td><td class="num">{{ a.issue_count }}</td>
+    <td><a href="/results/{{ a.id }}">結果</a></td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}<p class="muted">検査はまだない。</p>{% endif %}
+
+<div class="grid cols-2">
+  <div>
+    <h2>登録ガイドライン</h2>
+    <div class="table-wrap"><table>
+      <tr><th>ガイドライン</th><th>版</th><th class="num">検査項目</th></tr>
+      {% for g in guidelines %}
+      <tr><td><a href="/guidelines/{{ g.id }}">{{ g.name }}</a>{% if not g.is_active %} <span class="tag">無効</span>{% endif %}</td><td>{{ g.version }}</td><td class="num">{{ g.item_count }}</td></tr>
+      {% endfor %}
+    </table></div>
+  </div>
+  <div>
+    <h2>資料種別</h2>
+    <div class="table-wrap"><table>
+      <tr><th>資料種別</th><th class="num">適用ガイドライン</th></tr>
+      {% for t in document_types %}
+      <tr><td><a href="/document-types/{{ t.id }}">{{ t.name }}</a></td><td class="num">{{ t.guideline_count }}</td></tr>
+      {% endfor %}
+    </table></div>
+  </div>
+</div>
+<p class="small muted">LLM: {{ settings.llm_model }} / Embedding: {{ settings.embedding_model }} / プロンプト版: {{ settings.prompt_version }}</p>
+{% endblock %}

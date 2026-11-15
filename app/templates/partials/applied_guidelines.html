@@ -1,0 +1,12 @@
+{% if t %}
+  {% if rows %}
+  <div class="alert info">
+    <strong>{{ t.name }}</strong> に適用されるガイドライン（{{ rows|length }} 件）
+    <ul style="margin:6px 0 0">
+      {% for g in rows %}<li>{{ g.name }} — 版 {{ g.version }}（検査項目 {{ g.item_count }} 件）</li>{% endfor %}
+    </ul>
+  </div>
+  {% else %}
+  <div class="alert error">「{{ t.name }}」に有効なガイドラインが設定されていない。検査を開始できないため、<a href="/document-types/{{ t.id }}">資料種別の設定</a>で適用ガイドラインを登録すること。</div>
+  {% endif %}
+{% endif %}

@@ -1,0 +1,67 @@
+{% from "macros.html" import status_badge, sev_badge %}
+<p class="small muted">{{ findings|length }} 件を表示（判定の重さ → 重要度の順）。行をクリックすると根拠と修正案を表示する。</p>
+{% for f in findings %}
+<details class="finding">
+  <summary>
+    <span class="code">{{ f.item_code }}</span>
+    {{ status_badge(f.status) }} {{ sev_badge(f.severity) }}
+    <span class="ttl">{{ f.title }}</span>
+    <span class="tag">{{ SCOPE_LABELS.get(f.scope, f.scope) }}</span>
+    {% if f.requirement_type %}<span class="tag">{{ f.requirement_type }}</span>{% endif %}
+    {% if f.review_owner == 'human_required' %}<span class="tag human">人間確認必須</span>{% endif %}
+    {% if f.duplicate_group %}<span class="tag dup" title="他のガイドラインの指摘と内容が近い">重複候補 {{ f.duplicate_group }}</span>{% endif %}
+    {% if f.needs_human_review %}<span class="tag" title="人間による確認が必要">要人間確認・{{ HUMAN_REVIEW_LABELS.get(f.human_review_status) }}</span>{% endif %}
+    <span class="small muted">{{ f.guideline_name or '横断追加指摘' }}</span>
+  </summary>
+  <div class="body">
+    <div>
+      <h3 style="margin-top:0">指摘内容</h3>
+      <dl class="kv">
+        <dt>判定理由</dt><dd>{{ f.reason }}</dd>
+        {% if f.missing_or_unclear %}<dt>不足・曖昧な点</dt><dd>{{ f.missing_or_unclear }}</dd>{% endif %}
+        <dt>確信度</dt><dd>{{ '%.2f'|format(f.confidence) if f.confidence is not none else '-' }}{% if f.preliminary_status and f.preliminary_status != f.status %} <span class="small muted">（AIの一次判定: {{ STATUS_LABELS.get(f.preliminary_status, f.preliminary_status) }}）</span>{% endif %}</dd>
+        {% if f.applicability %}<dt>適用判断</dt><dd>{{ {"applicable": "適用", "not_applicable_candidate": "適用外候補", "needs_human": "要人手確認"}.get(f.applicability, f.applicability) }}</dd>{% endif %}
+      </dl>
+      {% if f.suggestion %}<h3>修正案・確認事項</h3><div class="suggestion">{{ f.suggestion }}</div>{% endif %}
+      <h3>元資料の該当箇所</h3>
+      {% for e in f.evidence %}
+      <blockquote class="ev"><span class="loc">{{ e.location_text or e.paragraphs }} ／ {{ e.chapter }}{% if e.section %} › {{ e.section }}{% endif %} ／ {{ e.label }}</span>{{ e.quote }}</blockquote>
+      {% else %}<p class="muted small">根拠となる原文引用はない。</p>{% endfor %}
+      {% for e in f.evidence_rejected %}
+      <blockquote class="ev rejected" title="{{ e.reject_reason }}"><span class="loc">不採用: {{ e.reject_reason }}</span>{{ e.quote }}</blockquote>
+      {% endfor %}
+      {% if f.target_locations %}
+      <button class="btn small secondary" hx-get="/results/findings/{{ f.id }}/context" hx-target="#ctx-{{ f.id }}" hx-swap="innerHTML">対象箇所の原文を表示</button>
+      <div id="ctx-{{ f.id }}"></div>
+      {% endif %}
+    </div>
+    <div>
+      <h3 style="margin-top:0">ガイドライン上の根拠</h3>
+      {% if f.guideline_item_id %}
+      <dl class="kv">
+        <dt>ガイドライン</dt><dd>{{ f.guideline_name }}（版 {{ f.guideline_version }}）</dd>
+        <dt>分類</dt><dd>{{ f.category }}</dd>
+        <dt>要求事項</dt><dd>{{ f.requirement }}</dd>
+        {% if f.criteria %}<dt>判定基準</dt><dd>{{ f.criteria }}</dd>{% endif %}
+        {% if f.applicability_condition %}<dt>適用条件</dt><dd>{{ f.applicability_condition }}</dd>{% endif %}
+        <dt>確認主体</dt><dd>{{ OWNER_LABELS.get(f.review_owner, f.review_owner) }}</dd>
+        <dt>出典</dt><dd class="small">{{ f.source_heading }}<br>{{ f.source_reference }}</dd>
+      </dl>
+      {% else %}
+      <p class="small muted">横断チェックで見つかった追加指摘。特定の検査項目には対応しない。</p>
+      {% endif %}
+      {% if f.postprocess_notes %}
+      <h3>システムによる補正</h3>
+      <ul class="small">{% for n in f.postprocess_notes %}<li>{{ n }}</li>{% endfor %}</ul>
+      {% endif %}
+      {% if f.retrieved_chunks %}
+      <p class="small muted">検索候補: {% for c in f.retrieved_chunks %}{{ c.label }}{% if c.vector_sim %}({{ '%.2f'|format(c.vector_sim) }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}</p>
+      {% endif %}
+      <h3>人間による確認</h3>
+      <div id="review-{{ f.id }}">{% include "partials/review_form.html" %}</div>
+    </div>
+  </div>
+</details>
+{% else %}
+<p class="muted">条件に一致する指摘はない。</p>
+{% endfor %}

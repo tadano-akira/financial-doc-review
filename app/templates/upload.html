@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>文書アップロード</h1>
+<p class="sub">資料種別を選ぶと、適用されるガイドラインが表示される。アップロード後に解析結果（章・節・チャンク）を確認してから検査を開始する。</p>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+<div class="panel">
+<form method="post" action="/documents/upload" enctype="multipart/form-data" onsubmit="this.querySelector('button[type=submit]').disabled=true">
+  <label>資料種別</label>
+  <select id="doc-type" name="document_type_id" required>
+    <option value="">選択してください</option>
+    {% for t in types %}<option value="{{ t.id }}" {{ 'selected' if t.id == selected }}>{{ t.name }}</option>{% endfor %}
+  </select>
+  <div id="applied" style="margin-top:10px"></div>
+  <label>Word ファイル（.docx）</label>
+  <input type="file" name="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required>
+  <p class="small muted">原本は変更しない。ファイルは内部IDで保存する。旧形式の .doc・PDF・パスワード保護文書は受け付けない。</p>
+  <p><button class="btn" type="submit">アップロードして解析</button></p>
+</form>
+</div>
+<script>
+  (function () {
+    var sel = document.getElementById("doc-type");
+    function load() {
+      if (!sel.value) { document.getElementById("applied").innerHTML = ""; return; }
+      htmx.ajax("GET", "/document-types/" + encodeURIComponent(sel.value) + "/guidelines", "#applied");
+    }
+    sel.addEventListener("change", load);
+    document.addEventListener("DOMContentLoaded", load);
+  })();
+</script>
+{% endblock %}

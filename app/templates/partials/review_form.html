@@ -1,0 +1,14 @@
+<form hx-post="/results/findings/{{ f.id }}/review" hx-target="#review-{{ f.id }}" hx-swap="innerHTML">
+  <div style="display:flex;gap:10px;flex-wrap:wrap">
+    <div><label class="small">確認状況</label>
+      <select name="human_review_status">{% for k, v in HUMAN_REVIEW_LABELS.items() %}<option value="{{ k }}" {{ 'selected' if f.human_review_status == k }}>{{ v }}</option>{% endfor %}</select></div>
+    <div><label class="small">確認結果</label>
+      <select name="human_result"><option value="">-</option>{% for r in HUMAN_RESULTS %}<option {{ 'selected' if f.human_result == r }}>{{ r }}</option>{% endfor %}</select></div>
+    <div><label class="small">確認者</label><input type="text" name="reviewer" value="{{ f.reviewer or '' }}" style="width:160px"></div>
+  </div>
+  <label class="small">備考（参照した資料・条文・基準日・判断理由など）</label>
+  <textarea name="review_note">{{ f.review_note or '' }}</textarea>
+  <p style="margin:6px 0 0"><button class="btn small" type="submit">保存</button>
+    {% if f.reviewed_at %}<span class="small muted">最終更新 {{ f.reviewed_at|dt }}</span>{% endif %}
+    {% if saved %}<span class="small" style="color:var(--ok)">保存した</span>{% endif %}</p>
+</form>

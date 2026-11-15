@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>検査履歴</h1>
+<p class="sub">検査結果は上書きせず、検査ごとに保存する。</p>
+<div class="table-wrap"><table>
+  <tr><th>実行日時</th><th>文書</th><th>資料種別</th><th>LLM</th><th>状態</th><th class="num">検査項目</th><th class="num">要対応候補</th><th></th></tr>
+  {% for a in analyses %}
+  <tr>
+    <td>{{ a.created_at|dt }}</td><td><a href="/documents/{{ a.document_id }}">{{ a.filename }}</a></td><td>{{ a.document_type_name }}</td>
+    <td>{{ a.llm_model }}</td><td>{{ a.status }}</td><td class="num">{{ a.finding_count }}</td><td class="num">{{ a.issue_count }}</td>
+    <td><a href="/results/{{ a.id }}">結果</a></td>
+  </tr>
+  {% else %}<tr><td colspan="8" class="muted">検査はまだない。</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

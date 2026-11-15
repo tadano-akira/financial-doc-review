@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% from "macros.html" import status_badge, status_bar %}
+{% block title %}検査結果 - {{ a.filename }}{% endblock %}
+{% block content %}
+<p class="small"><a href="/results">検査履歴</a> / <a href="/documents/{{ a.document_id }}">文書</a> /</p>
+<h1>検査結果：{{ a.filename }}</h1>
+<p class="sub">資料種別: {{ a.document_type_name }} ／ 検査日時: {{ a.created_at|dt }} ／ 検索方式: <strong>{{ MODES.get(a.retrieval_mode, a.retrieval_mode) }}</strong> ／ LLM: {{ a.llm_model }} ／ Embedding: {{ a.embedding_model }} ／ プロンプト版: {{ a.prompt_version }}</p>
+{% if a.status in ("completed", "failed") %}
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+  <form method="post" action="/analysis/{{ a.id }}/rerun" onsubmit="this.querySelector('button').disabled=true"><button class="btn small secondary" type="submit">同じ条件で再実行</button></form>
+  {% for s in siblings[:5] %}
+  <a class="btn small secondary" href="/results/compare?ids={{ a.id }},{{ s.id }}">比較: {{ MODES.get(s.retrieval_mode, s.retrieval_mode)[:1] }} {{ s.created_at|dt }}</a>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if a.status in ("queued", "running") %}
+<div class="panel" hx-get="/results/{{ a.id }}/status" hx-trigger="every 2s" hx-swap="innerHTML">
+  {% include "partials/analysis_status.html" %}
+</div>
+{% elif a.status == "failed" %}
+<div class="alert error"><strong>検査に失敗した。</strong> {{ a.error }}</div>
+{% endif %}
+{% if a.error and a.status == "completed" %}<div class="alert warn">{{ a.error }}</div>{% endif %}
+{% if warnings %}<div class="alert warn"><strong>文書解析上の注意</strong>{% for w in warnings %}<div>・{{ w }}</div>{% endfor %}</div>{% endif %}
+
+<h2>適用ガイドライン（検査時点の版）</h2>
+<div class="table-wrap"><table>
+  <tr><th>ガイドライン</th><th>版</th><th>原本ハッシュ</th>{% if summary %}<th class="num">検査項目</th><th>判定の内訳</th>{% for s in STATUSES %}<th class="num">{{ STATUS_LABELS[s] }}</th>{% endfor %}{% endif %}</tr>
+  {% if summary %}
+    {% for g in summary.by_guideline %}
+    <tr>
+      <td><a href="/guidelines/{{ g.guideline_id }}?version={{ g.guideline_version_id }}">{{ g.guideline_name }}</a></td>
+      <td>{{ g.guideline_version }}</td><td><code>{{ g.guideline_file_hash[:12] }}</code></td>
+      <td class="num">{{ g.total }}</td><td>{{ status_bar(g.counts, g.total or 1) }}</td>
+      {% for s in STATUSES %}<td class="num">{{ g.counts.get(s, 0) or '' }}</td>{% endfor %}
+    </tr>
+    {% endfor %}
+  {% else %}
+    {% for g in guidelines %}<tr><td>{{ g.guideline_name }}</td><td>{{ g.guideline_version }}</td><td><code>{{ g.guideline_file_hash[:12] }}</code></td></tr>{% endfor %}
+  {% endif %}
+</table></div>
+
+{% if summary %}
+<h2>総合結果</h2>
+<div class="grid cols-4">
+  <div class="stat"><div class="n">{{ summary.total }}</div><div class="l">評価件数（横断追加指摘 {{ summary.extra_count }} 件を含む）</div></div>
+  {% for s in STATUSES %}
+  <a class="stat st {{ s }}" href="?status={{ s }}#findings-anchor" style="text-decoration:none;color:inherit"><div class="n">{{ summary.counts.get(s, 0) }}</div><div class="l">{{ STATUS_LABELS[s] }}</div></a>
+  {% endfor %}
+  <div class="stat"><div class="n">{{ summary.needs_review }}</div><div class="l">人間による確認が必要（確認済み {{ summary.reviewed }}）</div></div>
+  <div class="stat"><div class="n">{{ summary.duplicates }}</div><div class="l">ガイドライン間の重複候補グループ</div></div>
+</div>
+{% if usage %}
+<p class="small muted" style="margin-top:10px">
+  処理時間 {{ usage.processing_time_s }} 秒 ／ API呼び出し {{ usage.api_call_count }} 回（エラー {{ usage.api_error_count }}）／
+  LLM入力 {{ "{:,}".format(usage.llm_input_tokens) }} tok・出力 {{ "{:,}".format(usage.llm_output_tokens) }} tok ／
+  Embedding {{ "{:,}".format(usage.embedding_input_tokens) }} tok ／ 推定コスト {{ usage.estimated_cost_usd if usage.estimated_cost_usd is not none else '-' }} USD
+  {% if usage.meta %}<br>キャッシュ入力 {{ "{:,}".format(usage.llm_cached_input_tokens or 0) }} tok ／ キーワード照合: {{ usage.meta.keyword_backend }} ／ ベクトル計算: {{ usage.meta.vector_backend if usage.meta.embedding_used else '未使用' }} ／ バッチ {{ usage.meta.batch_count }} ／ 全文再確認 {{ usage.meta.rechecked or 0 }} 件 ／ 出力検証エラー {{ usage.meta.validation_error_count or 0 }} 件{% endif %}
+</p>
+{% endif %}
+
+<h2 id="findings-anchor">指摘事項</h2>
+<form class="filters" hx-get="/results/{{ a.id }}" hx-target="#findings" hx-trigger="change" hx-push-url="true">
+  <div><label>判定</label>
+    <select name="status">
+      <option value="attention" {{ 'selected' if filters.status == 'attention' }}>適合以外すべて</option>
+      <option value="issues" {{ 'selected' if filters.status == 'issues' }}>一部不足・不適合・欠落</option>
+      <option value="" {{ 'selected' if filters.status == '' }}>すべて</option>
+      {% for s in STATUSES %}<option value="{{ s }}" {{ 'selected' if filters.status == s }}>{{ STATUS_LABELS[s] }}</option>{% endfor %}
+    </select></div>
+  <div><label>ガイドライン</label>
+    <select name="guideline">
+      <option value="">すべて</option>
+      {% for g in guidelines %}<option value="{{ g.guideline_id }}" {{ 'selected' if filters.guideline == g.guideline_id }}>{{ g.guideline_name }}</option>{% endfor %}
+      <option value="_extra" {{ 'selected' if filters.guideline == '_extra' }}>横断追加指摘</option>
+    </select></div>
+  <div><label>範囲</label>
+    <select name="scope">
+      <option value="">すべて</option>
+      {% for k, v in SCOPE_LABELS.items() %}<option value="{{ k }}" {{ 'selected' if filters.scope == k }}>{{ v }}</option>{% endfor %}
+    </select></div>
+  <div><label>重要度</label>
+    <select name="severity">
+      <option value="">すべて</option>
+      {% for s in ["critical", "high", "medium", "low"] %}<option value="{{ s }}" {{ 'selected' if filters.severity == s }}>{{ s }}</option>{% endfor %}
+    </select></div>
+  <div><label>人間確認</label>
+    <select name="review">
+      <option value="">すべて</option>
+      <option value="needs" {{ 'selected' if filters.review == 'needs' }}>確認が必要で未完了</option>
+    </select></div>
+</form>
+<div id="findings">{% include "partials/findings.html" %}</div>
+{% endif %}
+{% endblock %}

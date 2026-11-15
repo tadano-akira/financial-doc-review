@@ -1,0 +1,7 @@
+id: common
+name: 金融商品説明資料 共通ガイドライン（PoCサンプル）
+description: 複数資料種別に共通で適用する禁止事項・表現ルールのサンプル。PoC検証用であり社内承認済み基準ではない。
+version: "0.1"
+item_prefix: COM
+files:
+  - common-rules.md

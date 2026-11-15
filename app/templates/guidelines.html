@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>ガイドライン管理</h1>
+<p class="sub">Markdown 原本はホスト側の <code>guidelines/</code> で管理する（アプリからは読み取り専用）。原本を更新したら「再読み込み」を実行する。変更があった場合だけ新しい版を作り、未変更の検査項目の Embedding は再利用する。</p>
+<form method="post" action="/guidelines/import" onsubmit="this.querySelector('button').disabled=true">
+  <button class="btn" type="submit">guidelines ディレクトリを再読み込み</button>
+</form>
+{% if reports %}
+<div class="panel" style="margin-top:14px">
+  <h3 style="margin-top:0">読み込み結果</h3>
+  <table>
+    <tr><th>ガイドライン</th><th>結果</th><th class="num">検査項目</th><th>警告・エラー</th></tr>
+    {% for r in reports %}
+    <tr>
+      <td>{{ r.name or r.guideline_id }}</td>
+      <td>{% if r.errors %}<span class="badge st-non_compliant">エラー</span>{% elif r.created %}<span class="badge st-compliant">新しい版を登録</span>{% else %}<span class="badge st-not_applicable">変更なし</span>{% endif %}</td>
+      <td class="num">{{ r.item_count }}</td>
+      <td class="small">{% for e in r.errors %}<div style="color:var(--bad)">{{ e }}</div>{% endfor %}{% for w in r.warnings %}<div>{{ w }}</div>{% endfor %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+<h2>登録済みガイドライン</h2>
+<div class="table-wrap"><table>
+  <tr><th>ID</th><th>名称</th><th>現行版</th><th class="num">検査項目</th><th class="num">版数</th><th>登録日時</th><th>状態</th></tr>
+  {% for g in guidelines %}
+  <tr>
+    <td><code>{{ g.id }}</code></td><td><a href="/guidelines/{{ g.id }}">{{ g.name }}</a><div class="small muted">{{ g.description }}</div></td>
+    <td>{{ g.version }}<div class="small muted"><code>{{ (g.file_hash or '')[:12] }}</code></div></td>
+    <td class="num">{{ g.item_count }}</td><td class="num">{{ g.version_count }}</td><td>{{ g.version_created_at|dt }}</td>
+    <td>{{ '有効' if g.is_active else '無効' }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+<p class="small muted">原本ディレクトリ: <code>{{ guideline_dir }}</code>。各ガイドラインは <code>manifest.yaml</code> と Markdown ファイルで構成する。</p>
+{% endblock %}

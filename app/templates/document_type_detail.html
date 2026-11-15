@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<p class="small"><a href="/document-types">資料種別</a> /</p>
+<h1>{{ t.name }}</h1>
+<p class="sub">{{ t.description }}</p>
+<h2>適用ガイドライン</h2>
+{% if applied %}
+<div class="table-wrap"><table>
+  <tr><th>順</th><th>ガイドライン</th><th>現行版</th><th class="num">検査項目</th><th></th></tr>
+  {% for g in applied %}
+  <tr>
+    <td>{{ loop.index }}</td><td><a href="/guidelines/{{ g.id }}">{{ g.name }}</a></td><td>{{ g.version }}</td><td class="num">{{ g.item_count }}</td>
+    <td><form class="inline" method="post" action="/document-types/{{ t.id }}/guidelines/{{ g.id }}/delete"><button class="btn small secondary" onclick="return confirm('適用を解除しますか？過去の検査結果は変わりません。')">解除</button></form></td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}
+<div class="alert warn">適用ガイドラインが設定されていない。この資料種別では検査を開始できない。</div>
+{% endif %}
+{% if available %}
+<form method="post" action="/document-types/{{ t.id }}/guidelines" style="margin-top:12px">
+  <label>ガイドラインを追加</label>
+  <select name="guideline_id">{% for g in available %}<option value="{{ g.id }}">{{ g.name }}（{{ g.version }}）</option>{% endfor %}</select>
+  <button class="btn" type="submit">追加</button>
+</form>
+{% endif %}
+<p class="small muted">適用設定の変更は、変更後に開始した検査にだけ反映される。過去の検査結果は検査時点の適用ガイドラインと版を保持する。</p>
+
+<h2>基本情報</h2>
+<div class="panel">
+<form method="post" action="/document-types/{{ t.id }}">
+  <label>名称</label><input type="text" name="name" value="{{ t.name }}" required>
+  <label>説明</label><input type="text" name="description" value="{{ t.description or '' }}">
+  <label><input type="checkbox" name="is_active" value="1" {{ 'checked' if t.is_active }}> 有効（無効にするとアップロード画面に表示しない。物理削除はしない）</label>
+  <p><button class="btn" type="submit">保存</button></p>
+</form>
+</div>
+{% endblock %}

@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>処理を開始できません</h1>
+<div class="alert error">{{ message }}</div>
+{% if link %}<p><a class="btn secondary" href="{{ link }}">設定画面へ</a></p>{% endif %}
+{% endblock %}

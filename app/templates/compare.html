@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% from "macros.html" import status_badge, sev_badge %}
+{% block title %}検査結果の比較{% endblock %}
+{% block content %}
+<p class="small"><a href="/results">検査履歴</a> /</p>
+<h1>検査結果の比較</h1>
+<p class="sub">左端の検査を基準とし、各検査の判定・指摘・API利用量を比較する。検索方式の比較（POC007）と、同一条件での再現性の測定（POC009）に使う。</p>
+
+<div class="table-wrap"><table>
+  <tr>
+    <th>指標</th>
+    {% for r in runs %}<th><a href="/results/{{ r.a.id }}">{{ r.a.created_at|dt }}</a>{% if loop.first %} <span class="tag">基準</span>{% endif %}</th>{% endfor %}
+  </tr>
+  <tr><td>文書</td>{% for r in runs %}<td class="small">{{ r.a.filename }}</td>{% endfor %}</tr>
+  <tr><td>検索方式</td>{% for r in runs %}<td>{{ MODES.get(r.a.retrieval_mode, r.a.retrieval_mode) }}{% if r.usage.meta and r.usage.meta.recheck_enabled %}<div class="small muted">全文再確認あり</div>{% endif %}</td>{% endfor %}</tr>
+  <tr><td>LLM / プロンプト版</td>{% for r in runs %}<td class="small">{{ r.a.llm_model }} / {{ r.a.prompt_version }}</td>{% endfor %}</tr>
+  <tr><td>基準との判定一致率</td>{% for r in runs %}<td class="num"><strong>{{ '%.1f%%'|format(r.stats.agreement * 100) if r.stats.agreement is not none else '-' }}</strong></td>{% endfor %}</tr>
+  {% for s in STATUSES %}
+  <tr><td>{{ STATUS_LABELS[s] }}</td>{% for r in runs %}<td class="num">{{ r.stats.counts[s] }}</td>{% endfor %}</tr>
+  {% endfor %}
+  <tr><td>横断追加指摘</td>{% for r in runs %}<td class="num">{{ r.extra|length }}</td>{% endfor %}</tr>
+  <tr><td>基準になく、この検査だけの指摘</td>{% for r in runs %}<td class="small">{{ r.stats.only_here|join(', ') if not loop.first else '' }}</td>{% endfor %}</tr>
+  <tr><td>基準にあり、この検査にない指摘</td>{% for r in runs %}<td class="small">{{ r.stats.only_base|join(', ') if not loop.first else '' }}</td>{% endfor %}</tr>
+  <tr><td>根拠引用（採用 / 不採用）</td>{% for r in runs %}<td class="num">{{ r.stats.evidence }} / {{ r.stats.rejected }}</td>{% endfor %}</tr>
+  <tr><td>出力検証エラー</td>{% for r in runs %}<td class="num">{{ r.stats.validation }}</td>{% endfor %}</tr>
+  <tr><td>処理時間（秒）</td>{% for r in runs %}<td class="num">{{ r.usage.processing_time_s }}</td>{% endfor %}</tr>
+  <tr><td>API呼び出し（エラー）</td>{% for r in runs %}<td class="num">{{ r.usage.api_call_count }}（{{ r.usage.api_error_count }}）</td>{% endfor %}</tr>
+  <tr><td>LLM入力トークン（うちキャッシュ）</td>{% for r in runs %}<td class="num">{{ "{:,}".format(r.usage.llm_input_tokens or 0) }}（{{ "{:,}".format(r.usage.llm_cached_input_tokens or 0) }}）</td>{% endfor %}</tr>
+  <tr><td>LLM出力トークン</td>{% for r in runs %}<td class="num">{{ "{:,}".format(r.usage.llm_output_tokens or 0) }}</td>{% endfor %}</tr>
+  <tr><td>Embedding入力トークン</td>{% for r in runs %}<td class="num">{{ "{:,}".format(r.usage.embedding_input_tokens or 0) }}</td>{% endfor %}</tr>
+  <tr><td>推定コスト（USD）</td>{% for r in runs %}<td class="num">{{ r.usage.estimated_cost_usd }}</td>{% endfor %}</tr>
+</table></div>
+
+<h2>項目ごとの判定（判定が異なる項目 {{ diff_count }} 件）</h2>
+<p>
+  <a class="btn small {{ 'secondary' if only_diff }}" href="?ids={{ ids }}">すべて</a>
+  <a class="btn small {{ '' if only_diff else 'secondary' }}" href="?ids={{ ids }}&diff=1">判定が異なる項目だけ</a>
+</p>
+<div class="table-wrap"><table>
+  <tr><th>ID</th><th>項目</th><th>重要度</th>{% for r in runs %}<th>{{ MODES.get(r.a.retrieval_mode, r.a.retrieval_mode)[:1] }} {{ r.a.created_at|dt }}</th>{% endfor %}</tr>
+  {% for row in rows %}
+  <tr style="{{ 'background:#fffbea' if row.differs }}">
+    <td><code>{{ row.code }}</code></td><td class="small">{{ row.title[:60] }}</td><td>{{ sev_badge(row.severity) }}</td>
+    {% for c in row.cells %}
+    <td>{% if c %}{{ status_badge(c.status) }}<div class="small muted" title="{{ c.reason }}">{{ (c.reason or '')[:50] }}</div>{% else %}-{% endif %}</td>
+    {% endfor %}
+  </tr>
+  {% endfor %}
+</table></div>
+{% endblock %}

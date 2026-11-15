@@ -1,0 +1,10 @@
+# 初回起動時（資料種別が未登録のとき）に投入する資料種別と適用ガイドライン
+document_types:
+  - id: prospectus
+    name: 目論見書
+    description: 投資信託説明書（交付目論見書）
+    guidelines: [prospectus, common]
+  - id: product_description
+    name: 商品説明書
+    description: 金融商品の商品説明書
+    guidelines: [common]

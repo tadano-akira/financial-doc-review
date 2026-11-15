@@ -1,0 +1,6 @@
+{% for c in chunks %}
+<div style="margin-top:8px">
+  <div class="small muted">{{ c.label }} ／ {{ c.chapter_title }}{% if c.section_title %} › {{ c.section_title }}{% endif %} ／ 段落 P{{ c.paragraph_start }}–{{ c.paragraph_end }}</div>
+  <div class="chunk-text">{{ c.chunk_text|highlight(quotes) }}</div>
+</div>
+{% endfor %}

@@ -1,0 +1,12 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/db/*
+data/uploads/*
+data/reports/*
+!data/**/.gitkeep
+
+# 第三者資料（目論見書等）は公開リポジトリに含めない。ローカルの docs/ に置いて使う
+docs/*.docx

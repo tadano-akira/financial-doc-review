@@ -1,0 +1,11 @@
+{% macro status_badge(s) -%}
+<span class="badge st-{{ s }}">{{ STATUS_LABELS.get(s, s) }}</span>
+{%- endmacro %}
+{% macro sev_badge(s) -%}
+<span class="badge sev-{{ s }}">{{ s }}</span>
+{%- endmacro %}
+{% macro status_bar(counts, total) -%}
+<div class="bar" title="{% for s in STATUSES %}{{ STATUS_LABELS[s] }} {{ counts.get(s, 0) }} {% endfor %}">
+  {% for s in STATUSES %}{% if counts.get(s, 0) %}<span class="{{ s }}" style="width: {{ (counts.get(s, 0) / total * 100) | round(2) }}%"></span>{% endif %}{% endfor %}
+</div>
+{%- endmacro %}

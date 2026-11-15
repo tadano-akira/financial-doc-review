@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block content %}
+<p class="small"><a href="/documents/upload">文書アップロード</a> /</p>
+<h1>{{ d.filename }}</h1>
+<p class="sub">資料種別: {{ d.document_type_name }} ／ アップロード: {{ d.uploaded_at|dt }} ／ {{ d.char_count }} 文字 ／ SHA-256 <code>{{ d.file_hash[:16] }}</code></p>
+{% if d.error %}<div class="alert warn">{{ d.error }}</div>{% endif %}
+{% if warnings %}<div class="alert warn"><strong>解析上の注意</strong>{% for w in warnings %}<div>・{{ w }}</div>{% endfor %}</div>{% endif %}
+
+<div class="panel">
+  <h3 style="margin-top:0">検査の開始</h3>
+  {% if applied %}
+  <p>次のガイドラインで検査する（検査開始時点の版を固定して記録する）。</p>
+  <ul>{% for g in applied %}<li>{{ g.name }} — 版 {{ g.version }}（{{ g.item_count }} 項目）</li>{% endfor %}</ul>
+  <form method="post" action="/analysis" onsubmit="this.querySelector('button').disabled=true">
+    <input type="hidden" name="document_id" value="{{ d.id }}">
+    <label>検索方式（仕様書 21.4 の比較対象）</label>
+    <select name="retrieval_mode">
+      {% for k, v in modes.items() %}<option value="{{ k }}" {{ 'selected' if k == default_mode }}>{{ v }}</option>{% endfor %}
+    </select>
+    <label style="font-weight:normal"><input type="checkbox" name="recheck_missing" value="1" {{ 'checked' if default_recheck }}> B〜D方式で、欠落・根拠なしの項目を全文で再確認する</label>
+    <p class="small muted">A は Embedding API を使わない。C・D は Embedding API を使う。章横断チェックはどの方式でも文書全体を渡す。</p>
+    <button class="btn" type="submit" {{ 'disabled' if not openai_enabled }}>この内容で検査を開始</button>
+    {% if not openai_enabled %}<span class="muted small">OPENAI_API_KEY 未設定のため実行できない</span>{% endif %}
+  </form>
+  {% else %}
+  <div class="alert error">資料種別「{{ d.document_type_name }}」に有効なガイドラインが設定されていない。<a href="/document-types/{{ d.document_type_id }}">設定画面</a>で登録すること。</div>
+  {% endif %}
+  {% if analyses %}
+  <h3>この文書の検査履歴</h3>
+  <form method="get" action="/results/compare" onsubmit="var v=[].slice.call(this.querySelectorAll('input[name=pick]:checked')).map(function(x){return x.value}); this.ids.value=v.join(','); return v.length>=2;">
+    <input type="hidden" name="ids">
+    <table>
+      <tr><th>比較</th><th>実行日時</th><th>検索方式</th><th>状態</th><th class="num">要対応候補</th></tr>
+      {% for a in analyses %}
+      <tr>
+        <td>{% if a.status == 'completed' %}<input type="checkbox" name="pick" value="{{ a.id }}">{% endif %}</td>
+        <td><a href="/results/{{ a.id }}">{{ a.created_at|dt }}</a></td><td>{{ modes.get(a.retrieval_mode, a.retrieval_mode) }}</td>
+        <td>{{ a.status }}</td><td class="num">{{ a.issue_count }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    <p><button class="btn small secondary" type="submit">選択した検査を比較（2件以上）</button></p>
+  </form>
+  {% endif %}
+</div>
+{% if images %}
+<div class="alert warn"><strong>未解析の要素（仕様書 21.7）</strong>
+  {% for b in images %}<div>・P{{ b.block_no }}（{{ b.chapter_title }}{% if b.section_title %} › {{ b.section_title }}{% endif %}）: 画像・図表。画像内の文字・数値は検査対象外。この箇所が指摘の対象になった場合は人間確認とする。</div>{% endfor %}
+</div>
+{% endif %}
+
+<div class="grid cols-2">
+  <div class="panel">
+    <h3 style="margin-top:0">解析結果の構造</h3>
+    <p class="small muted">見出し {{ stats.heading }} ／ 段落 {{ stats.paragraph }} ／ 表 {{ stats.table }} ／ 画像 {{ stats.image }}</p>
+    <ul class="outline">
+      {% for b in outline %}
+      <li class="{{ 'h2' if b.style in ('Heading 2', '見出し 2') else '' }}">P{{ b.block_no }} {{ b.text }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  <div class="panel">
+    <h3 style="margin-top:0">チャンク（{{ chunks|length }} 件）</h3>
+    <div class="table-wrap"><table>
+      <tr><th>ID</th><th>章 / 節</th><th>段落</th><th>表</th><th class="num">トークン</th></tr>
+      {% for c in chunks %}
+      <tr>
+        <td><details><summary><code>{{ c.label }}</code></summary><div class="chunk-text">{{ c.chunk_text }}</div></details></td>
+        <td class="small">{{ c.chapter_title }}<div class="muted">{{ c.section_title }}</div></td>
+        <td class="small">P{{ c.paragraph_start }}–{{ c.paragraph_end }}</td>
+        <td class="small">{{ (c.table_refs|fromjson)|join(', ') }}</td>
+        <td class="num">{{ c.token_count }}</td>
+      </tr>
+      {% endfor %}
+    </table></div>
+  </div>
+</div>
+<div class="panel">
+  <h3 style="margin-top:0">データの削除</h3>
+  <p class="small">この文書の原本ファイル、抽出テキスト、チャンク、どこからも参照されなくなった Embedding、この文書のすべての検査結果を削除する。元に戻せない。</p>
+  <form method="post" action="/documents/{{ d.id }}/delete" onsubmit="return confirm('この文書と検査結果をすべて削除しますか？元に戻せません。')">
+    <button class="btn small secondary" style="border-color:var(--bad);color:var(--bad)" type="submit">文書と検査結果を削除</button>
+  </form>
+</div>
+{% endblock %}

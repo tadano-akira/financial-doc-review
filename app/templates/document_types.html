@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>資料種別</h1>
+<p class="sub">資料種別ごとに適用するガイドラインを設定する。1つの資料種別に複数のガイドラインを適用でき、共通ガイドラインは複数の資料種別から再利用できる。</p>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+<div class="table-wrap"><table>
+  <tr><th>ID</th><th>資料種別</th><th>説明</th><th class="num">適用ガイドライン</th><th>状態</th></tr>
+  {% for t in types %}
+  <tr>
+    <td><code>{{ t.id }}</code></td><td><a href="/document-types/{{ t.id }}">{{ t.name }}</a></td><td>{{ t.description }}</td>
+    <td class="num">{{ t.guideline_count }}</td><td>{{ '有効' if t.is_active else '無効' }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+<div class="panel" style="margin-top:18px">
+  <h3 style="margin-top:0">資料種別を追加</h3>
+  <form method="post" action="/document-types">
+    <label>ID（半角英小文字・数字・_・-）</label><input type="text" name="type_id" required pattern="[a-z0-9_\-]{1,40}" placeholder="pre_contract">
+    <label>名称</label><input type="text" name="name" required placeholder="契約締結前交付書面">
+    <label>説明</label><input type="text" name="description">
+    <p><button class="btn" type="submit">追加</button></p>
+  </form>
+</div>
+{% endblock %}

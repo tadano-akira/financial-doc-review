@@ -1,0 +1,8 @@
+<div class="progress">
+  {% if a.status in ("queued", "running") %}<div class="spinner"></div>{% endif %}
+  <div>
+    <strong>{{ {"queued": "待機中", "running": "検査中", "completed": "完了", "failed": "失敗"}.get(a.status, a.status) }}</strong>
+    <span class="muted">— {{ a.progress or "" }}</span>
+    <div class="small muted">検査項目が多い場合は数分かかる。この画面は自動で更新される。</div>
+  </div>
+</div>

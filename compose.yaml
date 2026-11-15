@@ -1,0 +1,14 @@
+services:
+  app:
+    build: .
+    container_name: financial-doc-review
+    ports:
+      # 認証未実装のため localhost のみにバインドする（外部公開時は認証・HTTPS必須）
+      - "127.0.0.1:${APP_PORT:-8100}:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./guidelines:/app/guidelines:ro
+      - ./config:/app/config:ro
+    restart: unless-stopped

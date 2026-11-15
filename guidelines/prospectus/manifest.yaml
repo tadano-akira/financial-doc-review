@@ -1,0 +1,31 @@
+# 目論見書ガイドライン（docs/mokuromisyo _guideline_v1.md の写し）
+id: prospectus
+name: 投資信託説明書（交付目論見書）レビューガイドライン
+description: 技術検証用のサンプルガイドライン（仕様書 21.1）。本番の審査基準ではない。章別チェック観点・章横断・法令クリティカルチェックを含む。
+version: "1.0"
+item_prefix: PRO
+files:
+  - guideline.md
+
+# 原本に MUST/SHOULD の区分がないため、チェック観点は MUST（適用条件付き）として扱う
+default_requirement_type: MUST
+
+# 原本に重要度がないため、確認主体から既定の重要度を決める
+severity_by_owner:
+  ai: medium
+  ai_assisted: medium
+  human_required: high
+
+# 原本の章番号と scope の対応。列名からも自動判定するが、明示しておく
+chapter_scopes:
+  "6": cross
+  "7": legal
+
+# 重要度の個別調整（元本保証・損失リスクは critical）
+item_overrides:
+  PRO-3-05:
+    severity: critical
+  PRO-6-04:
+    severity: critical
+  PRO-2-07:
+    severity: high
