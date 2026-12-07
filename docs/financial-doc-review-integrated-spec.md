@@ -18,7 +18,8 @@
 | DB | 記憶機能を含めてSQLiteに統一する。PostgreSQL / pgvector は採用しない |
 | 実行環境 | Dockerを利用しない。Python仮想環境（venv）で稼働させる |
 | LLM連携 | LangChainを採用する。v0.3の最小依存方針の例外として、利用範囲を限定する |
-| 非同期処理 | BackgroundTasksから、SQLiteのジョブテーブル + Workerプロセスに移行する |
+| 非同期処理 | BackgroundTasksから、Celery + Redisに移行する。ジョブの状態はSQLiteで管理する |
+| 観測 | Langfuseを必須とする。API利用料を検査・検査項目・チェーン単位でトレースする（第16章） |
 | 構成整理 | v0.3の第20章（複数適用）と第21章（最小依存・技術検証方針）を本文へ統合する |
 
 ------------------------------------------------------------------------
@@ -89,7 +90,6 @@ PoCの主な評価対象は次のとおりとする。
 -   Docker / コンテナによる実行
 -   PostgreSQL等の外部DBサーバー
 -   専用ベクトルデータベース
--   Redis・Celery等の外部ジョブ基盤
 -   LangGraph・LangChain Agentによる自律的なツール実行
 -   画像OCR・Vision解析（別途検証）
 -   Wordの実ページ番号の確定（別途検証）
@@ -127,22 +127,24 @@ PythonアプリケーションとOpenAI APIを中心に構成する。外部ミ�
 | ベクトル計算 | NumPy | Embedding検索を使う場合のみ |
 | キーワード検索 | SQLite FTS5（trigram） | 利用不可の環境ではPython側検索にフォールバック |
 | トークン計測 | tiktoken | チャンク分割の上限判定 |
-| 非同期処理 | SQLiteのジョブテーブル + Workerプロセス | 追加ミドルウェアなし |
+| ジョブ基盤 | Celery | Worker と Beat を別プロセスで稼働 |
+| メッセージブローカー | Redis | Celeryのキューとしてのみ使用。Dockerを使わずOS上に導入 |
+| LLMトレース・コスト計測 | Langfuse（必須） | Python SDK + LangChain連携。接続先はopenai-query-appの既存セルフホストLangfuse |
 | 実行環境 | Python 3.12 venv | Dockerは利用しない |
 | ログ | Python logging | 本文・機密情報を記録しない |
+
+LangChain、Langfuse、Celery + Redisは、v0.3の最小依存の原則に対する意図的な例外である。いずれも役割を限定して採用する（2.3、13章、16章）。
 
 以下は採用しない。
 
 -   Docker / Docker Compose
 -   PostgreSQL等の外部DBサーバー
 -   専用ベクトルデータベース
--   Redis、Celery等のジョブ基盤
 -   LangGraph、LangChain Agent
 -   複数コンテナに分割したマイクロサービス構成
 
 以下は必要性が確認された場合に限り、後続フェーズで採否を判断する。
 
--   Langfuse（トレーシング）
 -   Microsoft Presidio（PII検知）
 -   sqlite-vec拡張（ベクトル検索の高速化）
 -   Reranking
@@ -156,6 +158,8 @@ PythonアプリケーションとOpenAI APIを中心に構成する。外部ミ�
 -   **SQLite**：PoCの文書数・利用者数であれば、DBサーバーなしで運用できる。ファイル1つでバックアップ・移行できる。
 -   **SQLite FTS5**：追加ソフトウェアなしで全文検索を実装できる。trigramトークナイザーで日本語の部分一致に対応する。
 -   **venv**：Dockerを使わず、Local PCとUbuntuで同じ `requirements.txt` から環境を再現できる。
+-   **Celery + Redis**：Webプロセスの停止でジョブを失わない。再試行、キューの分離、定期実行（Beat）、Worker異常時の再配送を、自前で実装せずに使える。検査と記憶処理を別キューで並行させられる。
+-   **Langfuse**：LLM・Embeddingの呼び出しごとに、トークン数と費用をトレースとして記録できる。検査・検査項目・チェーン・検索方式・記憶の有無といった単位で、API利用料を細かく集計できる。LangChainとはコールバックで連携できる。
 
 ### 2.3 LangChainの採用範囲
 
@@ -163,7 +167,7 @@ v0.3ではLangChainを不採用としていた。統合版では、最小依存�
 
 -   評価・禁止事項・横断チェックに加え、記憶抽出・記憶統合のチェーンが増える。
 -   構造化出力、再試行、並列実行、トークン計測を各チェーンで個別実装すると重複が多い。
--   モデル差し替えや、将来のトレース連携をコールバックで共通化できる。
+-   モデル差し替えや、Langfuseへのトレース送信をコールバックで共通化できる。
 
 依存を増やしすぎないよう、利用範囲を次に限定する。
 
@@ -178,6 +182,7 @@ v0.3ではLangChainを不採用としていた。統合版では、最小依存�
 | 並列実行 | `Runnable.batch(..., config={"max_concurrency": n})` | レート制御を兼ねる |
 | 検索器 | `langchain_core.retrievers.BaseRetriever` を継承した自前実装 | SQLite FTS5 / NumPy を内部で利用 |
 | トークン計測 | `AIMessage.usage_metadata` | `token_usage` の記録に使用 |
+| トレース | Langfuse SDKのLangChain用 `CallbackHandler` | 全チェーンの実行時に `config={"callbacks": [...]}` で渡す |
 
 利用しないもの：
 
@@ -212,12 +217,16 @@ flowchart TD
       F --> RM["Rule Set Manager"]
       DP --> CM["Chunk Manager"]
       RM --> RE["Rule Extractor"]
-      F --> JQ["Job Table"]
+      F --> JQ["Job Table (SQLite)"]
       F --> MM["Memory Management"]
     end
 
-    subgraph WK["Worker Process"]
-      JQ --> AR["Analysis Runner"]
+    F -->|enqueue| RD[("Redis<br/>(Celery broker)")]
+    BT["Celery Beat"] -->|定期タスク| RD
+
+    subgraph WK["Celery Worker (analysis / memory / maintenance)"]
+      TK["Celery Tasks"] -.状態更新.-> JQ
+      TK --> AR["Analysis Runner"]
       AR --> RT["Retrievers<br/>(direct / keyword / embedding / hybrid)"]
       AR --> MR["Memory Retrieval"]
       RT --> CB["Context Builder"]
@@ -225,9 +234,11 @@ flowchart TD
       CB --> EV["Evaluation Chains"]
       EV --> CC["Consistency Chain"]
       CC --> RG["Report Service"]
-      JQ --> MX["Memory Extraction"]
-      JQ --> MC["Memory Consolidation"]
+      TK --> MX["Memory Extraction"]
+      TK --> MC["Memory Consolidation"]
     end
+
+    RD -->|consume| TK
 
     EV <-->|ChatOpenAI| OA["OpenAI API"]
     CC <-->|ChatOpenAI| OA
@@ -235,13 +246,16 @@ flowchart TD
     MC <-->|ChatOpenAI| OA
     RT <-->|OpenAIEmbeddings| OA
 
+    WK -. "trace / usage / cost" .-> LF["Langfuse"]
+    APP -. "trace (import時のEmbedding)" .-> LF
+
     APP --> DB[("SQLite")]
     WK --> DB
     APP --> FS[("Local File Storage")]
     DB <--> MD["Memory Markdown<br/>Export / Import"]
 ```
 
-WebプロセスとWorkerプロセスは同じSQLiteファイルを共有する。長時間処理（検査・記憶抽出・記憶統合）はジョブとして登録し、Workerが実行する。
+長時間処理（検査・記憶抽出・記憶統合）は、WebがRedis経由でCeleryタスクとして投入する。Celery Workerがタスクを実行する。WebとWorkerは同じSQLiteファイルを共有し、ジョブの状態はSQLiteで管理する。
 
 ### 3.2 コンポーネントの責務
 
@@ -261,7 +275,9 @@ WebプロセスとWorkerプロセスは同じSQLiteファイルを共有する�
 | Memory Consolidation | 記憶の重複・矛盾・陳腐化を整理する |
 | Memory Management | 記憶の一覧・編集・承認・削除、Markdown出力・取込 |
 | Report Service | 判定の補正、指摘事項・修正案の画面用データ化 |
-| Job Runner | ジョブテーブルからジョブを取得し、冪等に実行する |
+| Celery Tasks | Redisからタスクを受け取り、`jobs` の状態を更新しながら冪等に実行する |
+| Celery Beat | 記憶統合・利用量集計・ジョブ整理を定期投入する |
+| Tracing | Langfuseのトレース生成、メタデータ付与、Embedding呼び出しの手動記録、送信内容のマスキング |
 
 ### 3.3 外部接続
 
@@ -543,7 +559,7 @@ B〜Dは、`BaseRetriever` を継承した検索器として実装する。Aは�
 1.  ユーザーがWordファイルをアップロードし、資料種別と案件を選択する。
 2.  システムが資料種別に紐づく有効なレビュールール集を取得し、名前と版を画面に表示する。
 3.  ユーザーが検索方式（A〜D）と記憶の利用有無を確認し、検査を開始する。
-4.  検査ジョブを登録する。以降はWorkerが処理する。
+4.  検査ジョブを登録し、Celeryのanalysisキューに投入する。以降はCelery Workerが処理する。
 5.  DOCXを解析し、ブロックとチャンクを作成する。
 6.  検索方式に応じて、検査項目ごとの候補原文を取得する。
 7.  記憶を利用する場合は、案件・資料種別に関連するレビュー記憶を検索する。
@@ -810,7 +826,7 @@ AIの判定とは別に、指摘ごとに人間確認の状態を持つ。
 | 案件情報の入力 | 担当者が案件の確定事項を入力した |
 | 明示的な記憶登録 | 担当者が「記憶する」操作を行った |
 
-いずれもジョブを登録し、Workerが `memory_extraction_chain` で処理する。
+いずれもジョブを登録し、Celeryのmemoryキューに投入する。Celery Workerが `memory_extraction_chain` で処理する。
 
 #### 原則として保存しない情報
 
@@ -942,7 +958,7 @@ score = (
 
 ### 9.6 Memory Consolidation
 
-記憶の重複・矛盾・陳腐化を整理する。Workerで定期実行し、検査の処理経路には入れない。
+記憶の重複・矛盾・陳腐化を整理する。Celery Beatで定期投入し、検査の処理経路には入れない。
 
 処理内容：
 
@@ -1047,7 +1063,8 @@ memory/
 
 -   文書名、検査日時、資料種別、案件、検索方式、記憶利用の有無
 -   適用レビュールール集一覧と各版
--   使用モデル・トークン数
+-   使用モデル・トークン数・推定費用
+-   Langfuseの該当トレースへのリンク
 -   判定別の件数（レビュールール集別・全体）
 -   人間確認の進捗（要確認件数・確認済み件数）
 -   指摘事項一覧
@@ -1091,7 +1108,7 @@ memory/
 | ベクトル | float32のBLOB。モデル名・次元数を別カラムで保持 |
 | 全文検索 | FTS5仮想テーブル（trigram） |
 | スキーマ変更 | `CREATE TABLE IF NOT EXISTS` + 列追加マイグレーション |
-| SQLiteバージョン | 3.35以上（trigramとRETURNING句を使用） |
+| SQLiteバージョン | 3.34以上（trigramを使用） |
 
 DBアクセスはRepository層に集約する。SQLiteには行レベルセキュリティがないため、担当者の分離もRepository層で強制する（15.3参照）。
 
@@ -1230,6 +1247,8 @@ DBアクセスはRepository層に集約する。SQLiteには行レベルセキ�
 | progress | TEXT | 進捗 |
 | error | TEXT | エラー概要 |
 | token_usage | TEXT | トークン利用量等（JSON） |
+| estimated_cost_usd | REAL | ローカル計算の推定費用（Langfuseとの突合用） |
+| langfuse_trace_id | TEXT | Langfuseのトレース ID |
 | created_at / finished_at | TEXT | 実行・完了日時 |
 
 #### analysis_rule_sets
@@ -1359,7 +1378,7 @@ DBアクセスはRepository層に集約する。SQLiteには行レベルセキ�
 -   `memory_items(related_item_code, status)`
 -   `memory_sources(source_kind, source_id)`
 -   `memory_relations(from_memory_id)`、`memory_relations(to_memory_id)`
--   `jobs(status, run_after)`
+-   `jobs(status, created_at)`、`jobs(celery_task_id)`
 -   `memory_items` の本文・要約に対するFTS5（trigram）
 
 ベクトルにはインデックスを作らない。SQL条件で絞り込んだ後、NumPyで総当たり計算する。
@@ -1424,11 +1443,55 @@ DBアクセスはRepository層に集約する。SQLiteには行レベルセキ�
 
 ------------------------------------------------------------------------
 
-## 13. ジョブ処理
+## 13. ジョブ処理（Celery + Redis）
 
 ### 13.1 方式
 
-外部ジョブ基盤は使わない。SQLiteの `jobs` テーブルと独立したWorkerプロセスで処理する。v0.3のBackgroundTasksはWebプロセスの停止でジョブが失われるため、置き換える。
+ジョブ基盤にCeleryを採用し、ブローカーにRedisを使う。v0.3のBackgroundTasksは、Webプロセスが停止するとジョブが失われる。そのため置き換える。
+
+| 要素 | 役割 |
+|---|---|
+| Redis | Celeryのブローカー（タスクキュー） |
+| Celery Worker | 検査・記憶抽出・記憶統合などのタスクを実行する |
+| Celery Beat | 定期タスク（記憶統合、費用突合用の集計、古いジョブの整理）を投入する |
+| SQLite `jobs` テーブル | ジョブの状態・試行回数・トークン数・トレースIDの正本 |
+
+役割の分担：
+
+-   Redisはキューとしてだけ使う。ジョブの状態や結果の正本はSQLiteに置く。
+-   Celeryの結果バックエンドは使わない（`task_ignore_result=True`）。画面の進捗表示はSQLiteの `jobs` と `analysis_results` を参照する。
+-   タスクの引数にはIDだけを渡す。文書本文・記憶本文をRedisに載せない。
+
+### 13.2 タスクとキュー
+
+| タスク | キュー | 投入元 |
+|---|---|---|
+| `run_analysis` | analysis | 検査開始・再検査 |
+| `extract_memory` | memory | 人間確認の完了、案件情報の入力、明示的な記憶登録 |
+| `consolidate_memory` | memory | Celery Beat（1日1回）、担当者の操作 |
+| `export_memory_markdown` | memory | 担当者の操作 |
+| `import_rule_set` | maintenance | レビュールール集の登録・更新 |
+| `aggregate_usage` | maintenance | Celery Beat（日次）。トークン数・推定費用の集計 |
+| `cleanup_jobs` | maintenance | Celery Beat（週次）。古いジョブ記録の整理 |
+
+キューを分けるのは、長時間の検査が記憶処理を待たせないようにするためである。
+
+### 13.3 Celeryの設定方針
+
+| 設定 | 値 | 理由 |
+|---|---|---|
+| `task_acks_late` | True | 実行完了後にACKし、Worker異常終了時にタスクを再配送させる |
+| `task_reject_on_worker_lost` | True | Workerが落ちたタスクをキューに戻す |
+| `worker_prefetch_multiplier` | 1 | 長時間タスクを1つずつ取得する |
+| `broker_transport_options.visibility_timeout` | 最長タスク時間より長くする（初期値2時間） | 実行中のタスクが二重配送されないようにする |
+| `task_time_limit` / `task_soft_time_limit` | 検査は60分 / 55分を初期値 | 異常に長いタスクを打ち切る |
+| `task_ignore_result` | True | 状態はSQLiteで管理する |
+| `task_serializer` | json | pickleを使わない |
+| ワーカー並列度 | analysis：1、memory：1、maintenance：1 | SQLiteの書き込み競合を避ける |
+
+並列度を上げる場合は、SQLiteの書き込み競合とOpenAI APIのレート上限を計測してから判断する。
+
+### 13.4 jobsテーブル
 
 | カラム | 型 | 説明 |
 |---|---|---|
@@ -1437,25 +1500,45 @@ DBアクセスはRepository層に集約する。SQLiteには行レベルセキ�
 | payload | TEXT | 入力パラメータ（JSON） |
 | dedupe_key | TEXT | 冪等性キー |
 | status | TEXT | queued / running / succeeded / failed / dead |
+| celery_task_id | TEXT | CeleryのタスクID |
+| queue | TEXT | 投入したキュー |
 | attempts | INTEGER | 試行回数 |
-| run_after | TEXT | 実行可能日時 |
-| locked_at | TEXT | 取得日時 |
+| started_at | TEXT | 実行開始日時 |
 | last_error | TEXT | 直近のエラー概要 |
+| token_usage | TEXT | トークン利用量（JSON） |
+| langfuse_trace_id | TEXT | Langfuseのトレース ID |
 | created_at / finished_at | TEXT | 登録・完了日時 |
 
--   Workerは `python -m app.worker` で起動する。
--   ジョブは `UPDATE ... RETURNING` で1件ずつ原子的に確保する。
--   初期版のWorkerは1プロセスとする。SQLiteの書き込み競合を避けるためである。
--   定期実行（Consolidation）はWorker内でジョブを登録する。
+投入の手順：
 
-### 13.2 ジョブの要件
+1.  Webが `jobs` に `queued` のレコードを作成する。
+2.  同じトランザクションのコミット後に、Celeryタスクを投入する。
+3.  投入に失敗した場合（Redis停止等）は、`jobs` を `failed` にし、画面にエラーを表示する。
+4.  Workerはタスク開始時に `jobs` を `running` に更新し、終了時に結果を記録する。
 
--   冪等性：`dedupe_key` に一意制約を設け、同じ入力で重複記憶を作らない。
--   再試行：一時的なAPIエラーは間隔を空けて再試行する。
--   失敗管理：一定回数（初期値3回）失敗したジョブは `dead` に隔離する。
--   排他制御：同一記憶の同時更新を防ぐ。
--   レート制御：チェーンの `max_concurrency` で制御する。
--   停止時の扱い：`running` のまま残ったジョブは、起動時に経過時間を見て `queued` に戻す。
+### 13.5 ジョブの要件
+
+-   冪等性：`dedupe_key` に一意制約を設ける。タスクは開始時に `jobs` の状態を確認し、完了済みなら何もしない。`task_acks_late` による再配送で、重複記憶を作らないためである。
+-   再試行：一時的なAPIエラーは、Celeryの `autoretry_for` と指数バックオフで再試行する（初期値3回）。チェーン内の `with_retry` とは、二重に再試行しすぎないよう回数を調整する。
+-   失敗管理：再試行を使い切ったジョブは `dead` に隔離し、画面とログに表示する。
+-   排他制御：同一記憶・同一案件の更新はmemoryキューの並列度1で直列化する。
+-   レート制御：チェーンの `max_concurrency` に加えて、Celeryのタスク `rate_limit` を設定できるようにする。
+-   停止時の扱い：Redisは永続化（AOF）を有効にし、再起動後もキュー内のタスクを失わない。Workerが落ちた実行中タスクは、`task_reject_on_worker_lost` で再配送される。
+-   監視：Celeryの `inspect` コマンドで、キューの滞留とWorkerの稼働を確認する。監視画面（Flower等）は任意とする。
+
+### 13.6 Redisの運用
+
+| 項目 | 方針 |
+|---|---|
+| 用途 | Celeryブローカーのみ。キャッシュやセッションには使わない |
+| 永続化 | AOF（`appendonly yes`）を有効にする |
+| 接続 | `127.0.0.1` にバインドする。外部に公開しない |
+| 認証 | パスワード（`requirepass` またはACL）を設定する |
+| DB番号 | 本システム専用の番号を使う（例：`/2`）。他アプリと混在させない |
+| 格納データ | タスクIDと対象IDのみ。本文・APIキーを入れない |
+| バックアップ | 不要。正本はSQLiteにあり、失われたタスクは `jobs` から再投入できる |
+
+`jobs` が `queued` のまま一定時間進まない場合、Celery Beatの `cleanup_jobs` が検知して再投入する。
 
 ------------------------------------------------------------------------
 
@@ -1468,7 +1551,7 @@ financial-doc-review/
 │
 ├── app/
 │   ├── main.py
-│   ├── worker.py
+│   ├── celery_app.py            # Celeryアプリ・キュー・Beatスケジュール
 │   ├── config.py
 │   ├── db.py
 │   │
@@ -1484,7 +1567,9 @@ financial-doc-review/
 │   │
 │   ├── llm/
 │   │   ├── models.py            # ChatOpenAI / OpenAIEmbeddings の生成
-│   │   └── prompt_loader.py     # prompts/*.md → ChatPromptTemplate
+│   │   ├── prompt_loader.py     # prompts/*.md → ChatPromptTemplate
+│   │   ├── tracing.py           # Langfuseクライアント・CallbackHandler・マスキング
+│   │   └── pricing.py           # ローカル推定費用の単価表
 │   │
 │   ├── chains/
 │   │   ├── evaluation_chain.py
@@ -1521,8 +1606,9 @@ financial-doc-review/
 │   │   └── markdown_sync.py
 │   │
 │   ├── jobs/
-│   │   ├── queue.py
-│   │   └── handlers.py
+│   │   ├── enqueue.py           # jobsレコード作成とタスク投入
+│   │   ├── tasks.py             # Celeryタスク定義
+│   │   └── state.py             # jobsの状態遷移・冪等性チェック
 │   │
 │   ├── repositories/
 │   ├── schemas/
@@ -1564,13 +1650,22 @@ financial-doc-review/
 |---|---|---|
 | Python | 3.12（venv） | 3.12（venv） |
 | Web | `uvicorn app.main:app --port 8000` | systemdで常駐。`127.0.0.1` にバインド |
-| Worker | `python -m app.worker` を別ターミナルで起動 | systemdで常駐 |
+| Redis | WSL2のUbuntuに `apt` で導入（Docker不使用） | `apt` で導入し、systemdで常駐 |
+| Celery Worker | 別ターミナルで起動（`--pool=solo`） | systemdで常駐（prefork） |
+| Celery Beat | 別ターミナルで起動 | systemdで常駐 |
 | リバースプロキシ | なし | Nginx（HTTPS終端） |
 | 設定 | `.env` | `/etc/financial-doc-review/env`（権限600） |
 | データ | `./data` | `/var/lib/financial-doc-review` |
 | ログ | コンソール | journald |
 
 T430の標準Pythonが3.12でない場合は、3.12を別途導入する。システムのPythonは置き換えない。
+
+Windowsでの注意：
+
+-   Redisは公式にはWindows版を提供していない。Local PCではWSL2上のUbuntuにRedisを導入し、Windows側のアプリから `localhost` で接続する。
+-   代替として、Redis互換のWindowsネイティブ製品（Memurai等）も使える。採否はライセンス条件を確認して決める。
+-   Celeryは公式にはWindowsをサポートしていない。Local PCではWorkerを `--pool=solo` で起動する。並列実行やタイムアウト強制終了の動作確認はT430で行う。
+-   Local PCでCeleryを動かせない場合に備え、テスト用に `CELERY_TASK_ALWAYS_EAGER=true`（同期実行）を用意する。本番・PoC評価では使わない。
 
 T430への移行は、Local PCでPoCの性能・依存関係・データ管理を確認した後に行う。
 
@@ -1582,8 +1677,18 @@ py -3.12 -m venv .venv
 pip install -r requirements.txt
 copy .env.example .env
 uvicorn app.main:app --reload --port 8000
-# 別ターミナル
-python -m app.worker
+# 別ターミナル：Celery Worker
+celery -A app.celery_app worker -Q analysis,memory,maintenance --pool=solo --loglevel=info
+# 別ターミナル：Celery Beat
+celery -A app.celery_app beat --loglevel=info
+```
+
+Redis（WSL2側）：
+
+``` bash
+sudo apt install redis-server
+# /etc/redis/redis.conf で appendonly yes、requirepass、bind 127.0.0.1 を設定
+sudo service redis-server start
 ```
 
 ### 14.4 systemdユニット例（T430）
@@ -1604,11 +1709,20 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
-Workerは `ExecStart` を `.venv/bin/python -m app.worker` に変えた同形式のユニットとする。
+Celery Worker・Beatは、`ExecStart` を次に変えた同形式のユニットとする。Workerはキューごとに分けてもよい。
+
+``` text
+# Worker
+ExecStart=/opt/financial-doc-review/.venv/bin/celery -A app.celery_app worker -Q analysis,memory,maintenance --concurrency=1 --loglevel=info
+# Beat
+ExecStart=/opt/financial-doc-review/.venv/bin/celery -A app.celery_app beat --schedule=/var/lib/financial-doc-review/celerybeat-schedule --loglevel=info
+```
+
+Worker・Beatのユニットには `After=redis-server.service` と `Requires=redis-server.service` を指定する。Workerの停止は `TimeoutStopSec` を検査の最長時間より長くし、実行中タスクの完了を待つ（warm shutdown）。
 
 ### 14.5 依存パッケージ
 
-v0.3の依存から `openai` を外し、LangChainの2パッケージを追加する。`openai` は `langchain-openai` の依存として導入される。
+v0.3の依存から `openai` を外し、LangChainの2パッケージ、LangfuseのPython SDK、Celery（Redis対応）を追加する。`openai` は `langchain-openai` の依存として導入される。Redisサーバー本体はOSのパッケージとして導入する。
 
 ``` text
 fastapi
@@ -1622,6 +1736,8 @@ pydantic-settings
 PyYAML
 langchain-core
 langchain-openai
+langfuse
+celery[redis]
 ```
 
 バージョンは実装時点で検証し、`requirements.txt` で固定する。
@@ -1646,10 +1762,25 @@ MEMORY_MD_DIR=./memory
 MAX_UPLOAD_SIZE_MB=20
 DEFAULT_RETRIEVAL_MODE=hybrid
 
+CELERY_BROKER_URL=redis://:password@127.0.0.1:6379/2
+CELERY_TASK_ALWAYS_EAGER=false
+CELERY_VISIBILITY_TIMEOUT_SECONDS=7200
+ANALYSIS_TIME_LIMIT_SECONDS=3600
+JOB_MAX_RETRIES=3
+
 MEMORY_ENABLED=false
 MEMORY_TOKEN_BUDGET=1500
 PROPOSAL_THRESHOLD=3
+
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+LANGFUSE_HOST=http://localhost:3000   # 既存Langfuseの実際のURLに合わせる
+LANGFUSE_ENVIRONMENT=poc-local
+LANGFUSE_CAPTURE_CONTENT=false
+LANGFUSE_REQUIRED=true
 ```
+
+`LANGFUSE_REQUIRED=true` のとき、Langfuseのキーが未設定ならWeb・Celery Workerは起動しない。`false` は単体テスト専用とする。
 
 `.env` はGit管理対象外とする。モデル名・料金・API仕様は、実装時点のOpenAI公式ドキュメントで確定する。
 
@@ -1705,11 +1836,16 @@ SQLiteには行レベルセキュリティがない。アプリケーション�
 -   OpenAI APIのデータ保持条件は、利用する機能・契約・アカウント設定を踏まえて確認する。API利用だけを理由に、データが保持されないと仮定しない。
 -   レビュー記憶には案件の確定事項が蓄積される。未公表情報を含みうるため、原本と同等の管理対象とする。
 
-Langfuseの扱い：
+Langfuseへの送信：
 
--   Langfuseのセルフホストは公式にはDockerを前提とする。本仕様ではDockerを使わないため、セルフホストは行わない。
--   導入する場合はLangfuse Cloudを使い、LangChainのコールバックで連携する。
--   Langfuse Cloudへの送信は外部送信にあたる。情報管理規程の確認とマスキングを前提とする。
+-   Langfuseは必須とする（第16章）。
+-   接続先は、openai-query-appで運用している既存のセルフホストLangfuseとする。
+-   既存のLangfuseはopenai-query-app側の構成（コンテナ）で運用されている。本システムはLangfuseのクライアントとして接続するだけで、Langfuseサーバーの起動・更新・バックアップは行わない。本システム自体はDockerを使わない方針を維持する。
+-   Langfuse内に本システム専用のプロジェクトを作成し、専用のAPIキーを発行する。openai-query-appとはトレース・費用の集計を分ける。
+-   Local PCでは、Local PC上で稼働中の既存Langfuseに接続する。T430へ移行する時点では、既存LangfuseのT430への移設状況に合わせて `LANGFUSE_HOST` を切り替える。
+-   自前環境への送信であり、外部サービスへの送信には当たらない。ただし、トレースの保存期間とアクセス権限は、本システムの情報管理方針に合わせて設定する。
+-   既定では本文を送らない（`LANGFUSE_CAPTURE_CONTENT=false`）。送るのはトークン数・費用・モデル・処理時間・メタデータだけとする（16.7参照）。
+-   既存Langfuseの停止・更新は本システムの検査を止めない（16.8参照）。停止中のトレースは欠損するため、DBのトークン記録で補う。
 
 ### 15.5 AIの安全性・人間による確認
 
@@ -1735,7 +1871,7 @@ Langfuseの扱い：
 
 ------------------------------------------------------------------------
 
-## 16. 性能・コスト設計
+## 16. 性能・コスト・観測設計
 
 ### 16.1 初期想定
 
@@ -1750,7 +1886,7 @@ Langfuseの扱い：
 | レビュー記憶 | 担当者あたり数百～数千件 |
 | Embedding次元数 | 1,536（モデル初期候補に基づく） |
 | 同時検査 | 1件 |
-| プロセス | Web 1 + Worker 1 |
+| プロセス | Web 1 + Celery Worker 1（並列度1） + Celery Beat 1 + Redis 1 |
 
 ### 16.2 APIコスト削減
 
@@ -1761,23 +1897,156 @@ Langfuseの扱い：
 -   レビュー記憶はトークン予算内に収める。
 -   検査別・記憶処理別のトークン使用量を記録する。
 
-### 16.3 計測項目
+### 16.3 Langfuseによるトレース（必須）
 
-| 項目 | 内容 |
+API利用料を細かく追跡するため、Langfuseを必須とする。OpenAI APIを呼び出すすべての処理をトレースする。
+
+目的：
+
+-   1回の検査にかかった費用を、検査項目・チェーン単位まで分解する。
+-   検索方式A〜Dの費用差を比較する（POC007）。
+-   レビュー記憶あり／なしの費用差を比較する（POC013）。
+-   記憶抽出・統合など、検査以外のバックグラウンド処理の費用を把握する。
+-   再試行や失敗した呼び出しの費用も漏れなく記録する。
+-   案件別・日別・モデル別に費用を集計する。
+
+対象となる呼び出し：
+
+| 処理 | 記録方法 |
 |---|---|
-| embedding_input_tokens | Embedding入力トークン数 |
-| llm_input_tokens | LLM入力トークン数 |
-| llm_output_tokens | LLM出力トークン数 |
-| api_call_count | API呼び出し回数 |
-| api_latency | API応答時間 |
-| processing_time | 検査全体の処理時間 |
-| retrieval_mode | 検索方式 |
-| memory_context_tokens | 投入した記憶のトークン数 |
-| memory_job_tokens | 記憶抽出・統合のトークン数 |
-| model_name | 使用モデル |
-| estimated_cost | 推定APIコスト |
+| 評価・禁止事項・横断チェーン | `CallbackHandler` で自動記録 |
+| 記憶抽出・記憶統合チェーン | `CallbackHandler` で自動記録 |
+| 検査時のEmbedding（チャンク・記憶） | SDKで手動記録（16.6参照） |
+| レビュールール集登録時のEmbedding | SDKで手動記録 |
 
-トークン数は `AIMessage.usage_metadata` から取得し、`analysis_results.token_usage` に記録する。記憶ジョブ分は `jobs` の処理結果に記録する。
+LLM・Embeddingの呼び出しは `app/llm` を経由させる。Langfuseを通らない呼び出し経路を作らない。
+
+### 16.4 トレース構造
+
+1回の検査ジョブを1トレースとする。記憶抽出・記憶統合・レビュールール集登録も、それぞれ1ジョブ1トレースとする。
+
+``` text
+Trace: analysis (検査ジョブ1件)
+├── Span: parse_document
+├── Span: embed_chunks
+│   └── Embedding: text-embedding-3-small
+├── Span: retrieve_memory
+├── Span: evaluate [item_code=PRO-3-05]
+│   ├── Span: retrieve (retrieval_mode=hybrid)
+│   └── Generation: evaluation_chain
+├── Span: evaluate [item_code=PRO-2-01]
+│   └── Generation: prohibition_chain
+│       ├── attempt 1 (rate limit で失敗)
+│       └── attempt 2
+├── Span: consistency_check
+│   └── Generation: consistency_chain (章ごとに複数)
+└── Span: report
+```
+
+| Langfuseの属性 | 設定する値 | 用途 |
+|---|---|---|
+| trace name | `analysis` / `memory_extraction` / `memory_consolidation` / `rule_set_import` | 処理種別ごとの集計 |
+| trace id | `analysis_results.id` / `jobs.id` から決定的に生成 | DBとトレースの相互参照 |
+| session id | 案件ID（`project_id`） | 案件ごとの費用集計 |
+| user id | 担当者 | 担当者ごとの費用集計 |
+| tags | `mode:hybrid`、`memory:on`、`doctype:<資料種別>` | 方式比較・記憶有無比較のフィルタ |
+| environment | `LANGFUSE_ENVIRONMENT`（例：poc-local、poc-t430） | 環境の分離 |
+| release | アプリのバージョン（Gitのコミット等） | 変更前後の比較 |
+
+`langfuse_trace_id` は `analysis_results` と `jobs` に保存する。結果画面から該当トレースへのリンクを表示する。
+
+### 16.5 メタデータ
+
+各Generation・Spanに次のメタデータを付ける。Langfuse上で費用を任意の切り口で集計するためである。
+
+| キー | 内容 |
+|---|---|
+| analysis_id / job_id | 検査ID・ジョブID |
+| document_id / document_type_id / project_id | 対象文書・資料種別・案件 |
+| rule_set_versions | 適用したレビュールール集と版 |
+| item_code / requirement_type / scope / severity | 検査項目 |
+| chain | evaluation / prohibition / consistency / memory_extraction / memory_consolidation |
+| retrieval_mode | direct / keyword / embedding / hybrid |
+| memory_enabled / memory_context_tokens | 記憶の利用有無と投入トークン数 |
+| prompt_version | プロンプトバージョン |
+| attempt | 再試行の回数 |
+| candidate_chunk_count | LLMに渡した候補チャンク数 |
+
+メタデータには本文・引用・記憶本文を入れない。IDと数値だけにする。
+
+### 16.6 費用の算出
+
+Langfuseは、Generationに記録されたモデル名とトークン数から費用を計算する。正確な費用を得るために、次を守る。
+
+-   使用するモデル（LLM・Embedding）の単価を、Langfuseのモデル定義に登録する。標準で定義がないモデルや、単価が改定された場合も登録・更新する。
+-   Responses APIのキャッシュ入力トークンは、通常の入力とは別単価である。キャッシュ入力の単価もモデル定義に含める。
+-   LangChainが渡すトークン内訳（入力・キャッシュ入力・出力・推論トークン）のキー名が、モデル定義の単価キーと一致することを、Phase 2で実測して確認する。
+-   `OpenAIEmbeddings` の呼び出しは、LangChainのコールバックでは記録されない。Tracingモジュールが、Embeddingタイプのobservationを手動で作成する。入力トークン数はtiktokenで数えて記録する。
+-   キャッシュにヒットして実際にはAPIを呼ばなかったEmbeddingは、Generationを作らない。件数だけをSpanのメタデータに記録する。
+-   失敗した呼び出しも、OpenAIから利用量が返った場合は記録する。
+
+単価の正本は、OpenAIの公式料金表とする。Langfuseのモデル定義と `app/llm/pricing.py` の単価表は、どちらも料金表に合わせて更新する。
+
+### 16.7 送信内容の制御
+
+本番では未公開の商品資料を扱うため、Langfuseに送る内容を設定で制御する。
+
+| 設定 | 送信する内容 |
+|---|---|
+| `LANGFUSE_CAPTURE_CONTENT=false`（既定） | モデル、トークン数、費用、処理時間、エラー種別、メタデータ。入力・出力本文は送らない |
+| `LANGFUSE_CAPTURE_CONTENT=true` | 上記に加えて、プロンプトと出力本文。送信許可を得たサンプルデータの検証時だけ使う |
+
+-   本文を送らない設定では、SDKのマスキング機能で、入力・出力を文字数とハッシュ値に置き換える。
+-   `true` の場合も、APIキー・秘密情報の正規表現フィルタ（`memory/secret_filter.py`）を通してから送る。
+-   設定値はトレースのメタデータに記録し、どちらの設定で取得したトレースかを判別できるようにする。
+
+### 16.8 Langfuse障害時の扱い
+
+Langfuseの障害で検査を止めない。
+
+-   トレースはSDKのバッチ送信で非同期に送る。送信失敗は警告ログに残し、検査は継続する。
+-   タスク終了時に送信バッファをflushする。Celery Workerのプロセス終了時（`worker_process_shutdown` シグナル）にもflushする。
+-   トークン数とローカルの推定費用は、`analysis_results.token_usage` と `jobs.token_usage` にも記録する。Langfuseに欠損があっても、DBから費用を再集計できる。
+-   起動時の必須チェック（キー未設定で起動しない）と、実行時の障害許容（送信失敗で止めない）を区別する。
+
+### 16.9 費用の突合
+
+-   月次で、Langfuseの集計額と、OpenAIの利用状況画面の金額を比較する。
+-   差が5%を超えた場合は原因を調べる。主な原因は、モデル定義の未登録・単価の誤り、トレースの欠損、Langfuseを通らない呼び出しである。
+-   DBのローカル推定費用とLangfuseの費用も、検査単位で比較できるようにする。
+
+### 16.10 分析の切り口
+
+Langfuse上で、少なくとも次の集計ができるようにする。
+
+| 集計 | 使う属性 | 目的 |
+|---|---|---|
+| 検査1件あたりの費用 | trace | 1資料のレビュー単価の把握 |
+| 検索方式別の費用 | tag `mode:*` | A〜Dの比較（POC007） |
+| 記憶あり／なしの費用 | tag `memory:*` | 記憶の費用対効果（POC013） |
+| チェーン別の費用 | metadata `chain` | 費用の大きい処理の特定 |
+| 検査項目別の費用 | metadata `item_code` | 費用の大きい項目の特定 |
+| 再試行による追加費用 | metadata `attempt` | レート制限・エラーの影響 |
+| 案件別・担当者別の費用 | session id / user id | 利用状況の把握 |
+| キャッシュ入力の割合 | usage内訳 | プロンプト構成の改善 |
+| 記憶ジョブの費用 | trace name | バックグラウンド処理の費用 |
+
+### 16.11 計測項目
+
+| 項目 | 内容 | 記録先 |
+|---|---|---|
+| embedding_input_tokens | Embedding入力トークン数 | Langfuse・DB |
+| llm_input_tokens | LLM入力トークン数 | Langfuse・DB |
+| llm_cached_input_tokens | キャッシュ入力トークン数 | Langfuse・DB |
+| llm_output_tokens | LLM出力トークン数（推論トークンを含む） | Langfuse・DB |
+| api_call_count | API呼び出し回数（再試行を含む） | Langfuse・DB |
+| api_latency | API応答時間 | Langfuse |
+| processing_time | 検査全体の処理時間 | Langfuse・DB |
+| memory_context_tokens | 投入した記憶のトークン数 | Langfuse |
+| cost | 費用（Langfuseのモデル定義で計算） | Langfuse |
+| estimated_cost_usd | ローカルの推定費用 | DB |
+
+トークン数は `AIMessage.usage_metadata` から取得する。
 
 ------------------------------------------------------------------------
 
@@ -1804,11 +2073,14 @@ Langfuseの扱い：
 | POC007 | 検索方式比較 | 直接評価、キーワード、Embedding、ハイブリッドの品質・コストを比較できる |
 | POC008 | 出力検証 | 構造化出力の形式・必須属性・根拠参照を検証できる |
 | POC009 | 再現性 | 同一条件で複数回実行した判定の揺れを測定できる |
-| POC010 | API計測 | モデル、トークン、API呼び出し数、応答時間、推定コストを記録できる |
+| POC010 | API計測 | モデル、トークン、API呼び出し数、応答時間、費用をLangfuseとDBに記録できる |
 | POC011 | 機密情報保護 | 本文やAPIキーがログ等に出力されない |
-| POC012 | 依存関係 | Docker・外部DB・専用ベクトルDB・Redis・Celeryなしで一連の検査を実行できる |
+| POC012 | 依存関係 | Docker・外部DBサーバー・専用ベクトルDBなしで一連の検査を実行できる |
+| POC017 | ジョブ基盤 | Web・Worker・Redisのいずれかを再起動しても、ジョブが失われず完了する |
 | POC013 | 記憶の効果 | 記憶あり／なしでPrecision・Recallの差を測定できる |
 | POC014 | 記憶の安全性 | 記憶によってcritical・legal項目の判定が緩和されない |
+| POC015 | 費用トレース | 検査1件の費用を、検査項目・チェーン・再試行単位までLangfuseで分解できる |
+| POC016 | 費用の突合 | Langfuseの集計額とOpenAIの利用額の差が5%以内に収まる |
 
 ### 17.3 検査系テストケース
 
@@ -1853,9 +2125,33 @@ Langfuseの扱い：
 | TM010 | 記憶を削除 | FTS・関連テーブルからも除外される |
 | TM011 | 同じ確認記録で抽出ジョブを2回実行 | 重複記憶が作られない |
 | TM012 | Worker停止中にジョブ登録し再起動 | ジョブが失われず実行される |
+
+ジョブ基盤のテストケース：
+
+| ID | テスト内容 | 期待結果 |
+|---|---|---|
+| TJ001 | 検査実行中にWorkerを強制終了 | タスクが再配送され、重複した指摘・記憶を作らずに完了する |
+| TJ002 | Redis停止中に検査を開始 | ジョブはfailedになり、画面にエラーを表示する |
+| TJ003 | Redisを再起動 | キュー内のタスクがAOFから復元され、実行される |
+| TJ004 | 一時的なAPIエラーが続く | 指数バックオフで再試行し、上限後はdeadになる |
+| TJ005 | 検査中に記憶抽出タスクを投入 | memoryキューで並行に処理され、検査を待たない |
+| TJ006 | Beatの定期タスク | 記憶統合・利用量集計が予定時刻に投入される |
 | TM013 | Markdownを編集して取込 | 差分が履歴に記録され、DBに反映される |
 
-### 17.5 評価指標
+### 17.5 観測系テストケース
+
+| ID | テスト内容 | 期待結果 |
+|---|---|---|
+| TL001 | Langfuseのキーを未設定で起動 | Web・Workerが起動を拒否する |
+| TL002 | 検査を1件実行 | 1トレースが作成され、全チェーンのGenerationが含まれる |
+| TL003 | Embeddingを伴う検査を実行 | Embeddingの呼び出しが手動記録され、費用が計上される |
+| TL004 | レート制限で再試行が発生 | 各試行が別Generationとして記録される |
+| TL005 | `LANGFUSE_CAPTURE_CONTENT=false` で実行 | トレースに本文・引用が含まれない |
+| TL006 | 実行中にLangfuseへ接続できない | 検査は完了し、DBにトークン数が残る |
+| TL007 | キャッシュ入力が発生する検査を実行 | キャッシュ入力が別単価で計算される |
+| TL008 | 検索方式A〜Dで同じ文書を検査 | タグで方式別の費用を比較できる |
+
+### 17.6 評価指標
 
 | 指標 | 意味 |
 |---|---|
@@ -1871,7 +2167,7 @@ Langfuseの扱い：
 
 金融商品レビューでは、重大な不備の見逃し（False Negative）を特に重視する。記憶の導入でFalse Positiveが減っても、False Negativeが増えた場合は不合格とする。MUST / SHOULD / MUST NOT別、重要度別にも評価する。
 
-### 17.6 回帰テスト
+### 17.7 回帰テスト
 
 次の変更時は、正解データを用いた回帰テストを実施する。
 
@@ -1882,6 +2178,7 @@ Langfuseの扱い：
 -   検索方式・順位付けの変更
 -   LangChainパッケージの更新
 -   記憶の抽出・ランキング・投入ルールの変更
+-   Langfuse SDKの更新（トレース構造・費用計上が変わらないことをTL001〜TL008で確認）
 
 ------------------------------------------------------------------------
 
@@ -1892,8 +2189,8 @@ v0.3で実装済みの範囲（Phase 1〜6相当）を前提に、統合版の�
 | Phase | 内容 | 成果物 |
 |---|---|---|
 | 1 | 実行環境のDocker廃止 | venv手順、Dockerfile・compose.yaml削除 |
-| 2 | LangChain移行 | `openai_client.py` を `app/llm` と `app/chains` に置き換え |
-| 3 | ジョブテーブル・Worker | BackgroundTasksからの移行 |
+| 2 | LangChain移行・Langfuse導入 | `openai_client.py` を `app/llm` と `app/chains` に置き換え、全呼び出しをトレース |
+| 3 | Celery + Redis導入 | BackgroundTasksからの移行、キュー・Beatの設定 |
 | 4 | 用語・識別子の移行 | ガイドライン → レビュールール集（付録A） |
 | 5 | 検索方式比較の完了 | A〜Dの比較結果、Embedding採否の決定 |
 | 6 | レビュー記憶（基本） | 案件、記憶抽出、検査への投入 |
@@ -1907,18 +2204,30 @@ v0.3で実装済みの範囲（Phase 1〜6相当）を前提に、統合版の�
 -   パス既定値をコンテナ前提（`/app/...`）から相対パスに変更
 -   `Dockerfile`・`compose.yaml` を削除
 
-### Phase 2：LangChain移行
+### Phase 2：LangChain移行・Langfuse導入
+
+LangChainへの移行と同時にLangfuseを導入する。以降のすべての検証で費用を比較できるようにするためである。
 
 -   `app/llm/models.py` で `ChatOpenAI`（Responses API）と `OpenAIEmbeddings` を生成
+-   既存Langfuseに本システム用のプロジェクトとAPIキーを作成
+-   `app/llm/tracing.py` でLangfuseクライアント、`CallbackHandler`、マスキングを実装
+-   Embedding呼び出しの手動記録
+-   Langfuseに使用モデルの単価（キャッシュ入力を含む）を登録
+-   トークン内訳のキー名と単価定義の対応を実測で確認
+-   起動時の必須チェックと、送信失敗時の継続動作
 -   既存プロンプトを `ChatPromptTemplate` に読み込む
 -   既存のJSON Schemaを Pydantic モデルに移し、`with_structured_output` を使う
 -   既存の出力検証（引用照合・判定補正）は維持する
 -   移行前後で同じテストデータの判定が一致することを確認する
 
-### Phase 3：ジョブテーブル・Worker
+### Phase 3：Celery + Redis導入
 
--   `jobs` テーブルと `app/worker.py`
--   検査開始を、ジョブ登録に変更
+-   Local PC（WSL2）・T430へのRedis導入と設定（AOF・パスワード・bind）
+-   `app/celery_app.py`、キュー（analysis / memory / maintenance）、Beatスケジュール
+-   `jobs` テーブルと、タスクの冪等性チェック
+-   検査開始を、ジョブ登録とタスク投入に変更
+-   Langfuseのトレースをタスク単位で開始・flushする
+-   Windowsでの `--pool=solo` 動作確認と、テスト用の同期実行モード
 -   停止・再起動時の復旧
 
 ### Phase 4：用語・識別子の移行
@@ -1947,7 +2256,7 @@ v0.3で実装済みの範囲（Phase 1〜6相当）を前提に、統合版の�
 
 -   記憶の一覧・編集・承認・削除画面
 -   `memory_versions` / `memory_relations`
--   Memory Consolidation（定期ジョブ）
+-   Memory Consolidation（Celery Beatによる定期タスク）
 -   レビュールール集への改善提案
 -   Markdown Export / Import
 
@@ -1964,7 +2273,7 @@ v0.3で実装済みの範囲（Phase 1〜6相当）を前提に、統合版の�
 -   systemdユニット・Nginx設定
 -   バックアップのsystemd timer
 -   認証・HTTPS
--   必要に応じてLangfuse Cloud連携
+-   `LANGFUSE_ENVIRONMENT` をT430用に切り替え
 
 ------------------------------------------------------------------------
 
@@ -1973,7 +2282,6 @@ v0.3で実装済みの範囲（Phase 1〜6相当）を前提に、統合版の�
 | 拡張項目 | 内容 |
 |---|---|
 | sqlite-vec拡張 | ベクトル件数増加時の検索高速化（SQLiteのまま） |
-| Langfuse Cloud | LLMトレース、トークン、応答時間計測 |
 | Presidio | 記憶抽出前のPII検知・マスキング |
 | Reranking | 候補原文・記憶のLLM再評価 |
 | 認証・権限管理 | 複数担当者での利用、案件のACL |
@@ -2001,6 +2309,8 @@ v0.3で実装済みの範囲（Phase 1〜6相当）を前提に、統合版の�
 9.  案件の単位（商品単位か、資料系列単位か）
 10. 改善提案の閾値と、提案を受け取る担当者
 11. LangChainパッケージのバージョン
+12. 既存Langfuseの接続URL、本システム用プロジェクトの作成、T430移設の時期
+13. Langfuseに登録するモデル単価と、その更新担当
 
 ### 20.2 技術選定まとめ
 
@@ -2021,8 +2331,8 @@ v0.3で実装済みの範囲（Phase 1〜6相当）を前提に、統合版の�
 | Docker / Docker Compose | 不採用 |
 | PostgreSQL / pgvector | 不採用 |
 | 専用ベクトルDB | 不採用 |
-| Redis / Celery | 不採用 |
-| Langfuse | 必要性確認後の任意拡張（Cloudのみ） |
+| Celery + Redis | 採用（ジョブ基盤。Redisはブローカー専用） |
+| Langfuse | 採用（必須）。openai-query-appの既存セルフホストLangfuseに接続する |
 | Presidio | 必要性確認後の任意拡張 |
 | 画像OCR・Vision解析 | 本文・表の検証後に別途判断 |
 
@@ -2036,6 +2346,7 @@ v0.3で実装済みの範囲（Phase 1〜6相当）を前提に、統合版の�
 6.  レビュー記憶は参照データであり、レビュールール集やシステム指示より優先しない。
 7.  すべての記憶に出典を持たせ、明示的な判断とAIの推測を区別する。
 8.  依存は最小限に保ち、追加するものはPoCで効果を測定してから決める。
+9.  OpenAI APIのすべての呼び出しをLangfuseでトレースし、費用を検査項目・チェーン単位で追跡できるようにする。
 
 ------------------------------------------------------------------------
 
@@ -2065,15 +2376,17 @@ v0.3で実装済みの範囲（Phase 1〜6相当）を前提に、統合版の�
 |---|---|
 | Docker Compose / Dockerfile（v0.3） | 削除。venv + systemd に置き換え |
 | LangChain不採用、OpenAI SDKの直接呼び出し（v0.3） | `langchain-core` / `langchain-openai` に限定して採用 |
-| BackgroundTasks（v0.3実装） | SQLiteのジョブテーブル + Workerに置き換え |
+| BackgroundTasks（v0.3実装） | Celery + Redisに置き換え。ジョブの状態はSQLiteで管理 |
+| Redis・Celery不採用（v0.3） | 採用に変更 |
 | 第20章・第21章の改訂章（v0.3） | 本文に統合 |
 | PostgreSQL 17 + pgvector + pg_trgm（memory設計） | SQLite + FTS5（trigram）。Embeddingは比較結果に従う |
 | SQLAlchemy + Alembic（memory設計） | 標準ライブラリ `sqlite3`（v0.3実装に合わせる） |
 | UUID / TIMESTAMPTZ / JSONB（memory設計） | TEXT（UUID文字列 / ISO 8601 / JSON） |
 | Row Level Security（memory設計） | Repository層での担当者条件の強制 |
-| 永続ジョブキュー（memory設計） | SQLiteのジョブテーブル |
+| 永続ジョブキュー（memory設計） | Celery + Redis（AOF永続化） |
 | React + shadcn/ui（memory設計） | Jinja2 + HTMXに統一 |
-| Langfuse v4 別Composeプロジェクト（memory設計） | セルフホストせず、任意でLangfuse Cloud |
+| Langfuse v4 別Composeプロジェクト（memory設計） | 必須。openai-query-appの既存Langfuseに専用プロジェクトを作って接続する。本システムはサーバーを運用しない |
+| Langfuseは任意・後続導入（v0.3） | 必須に変更。API利用料を検査項目・チェーン単位でトレースする |
 | Presidioによる検査（memory設計） | 初期は正規表現による秘密情報除外。Presidioは任意拡張 |
 | 会話（conversations / messages）を記憶の原データとする（memory設計） | 指摘の人間確認・案件入力を原データとする |
 | 汎用チャットAppの記憶 | レビュー作業の記憶に特化 |
